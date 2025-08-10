@@ -57,24 +57,30 @@ var (
 type RestCatalogSuite struct {
 	suite.Suite
 
-	srv *httptest.Server
-	mux *http.ServeMux
+	srv           *httptest.Server
+	mux           *http.ServeMux
+	configHandler *configHandler
 
 	configVals url.Values
 }
 
 func (r *RestCatalogSuite) SetupTest() {
+	r.configHandler = &configHandler{
+		f: func(w http.ResponseWriter, req *http.Request) {
+			r.Require().Equal(http.MethodGet, req.Method)
+			r.configVals = req.URL.Query()
+
+			fmt.Println("in original config handler")
+
+			json.NewEncoder(w).Encode(map[string]any{
+				"defaults":  map[string]any{},
+				"overrides": map[string]any{},
+			})
+		},
+	}
+
 	r.mux = http.NewServeMux()
-
-	r.mux.HandleFunc("/v1/config", func(w http.ResponseWriter, req *http.Request) {
-		r.Require().Equal(http.MethodGet, req.Method)
-		r.configVals = req.URL.Query()
-
-		json.NewEncoder(w).Encode(map[string]any{
-			"defaults":  map[string]any{},
-			"overrides": map[string]any{},
-		})
-	})
+	r.mux.Handle("/v1/config", r.configHandler)
 
 	r.srv = httptest.NewServer(r.mux)
 }
@@ -84,6 +90,20 @@ func (r *RestCatalogSuite) TearDownTest() {
 	r.srv = nil
 	r.mux = nil
 	r.configVals = nil
+}
+
+func (r *RestCatalogSuite) TestHandleNon200DecodingErrs() {
+	originalHandler := r.configHandler.f
+	defer func() {
+		r.configHandler.f = originalHandler
+	}()
+
+	r.configHandler.f = func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+
+	_, err := rest.NewCatalog(context.Background(), "rest", r.srv.URL)
+	r.Require().ErrorIs(err, rest.ErrRESTError)
 }
 
 func (r *RestCatalogSuite) TestToken200() {
@@ -1962,6 +1982,17 @@ type errorResponse struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
 	Code    int    `json:"code"`
+}
+
+// configHandler makes it possible to override the config endpoint even though
+// its already registered in the SetupTest method.
+type configHandler struct {
+	f http.HandlerFunc
+}
+
+// ServeHTTP implements http.Handler.
+func (h configHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	h.f(w, req)
 }
 
 type createViewRequest struct {
